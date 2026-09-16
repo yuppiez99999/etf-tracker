@@ -10,6 +10,13 @@ ETF 国家队资金监测系统
 
 数据来源: Wind MCP Skill (优先) / akshare (备选) / 模拟数据 (兜底演示)
 
+版权与许可 / Copyright & License
+    作者 (Author)  : 安然 (yuppiez328)
+    项目 (Project) : https://cnb.cool/yuppiez328/etf-tracker
+    许可 (License) : ETFTracker Non-Commercial License v1.0
+    限制           : 不准商业使用，必须保留署名（详见 LICENSE 文件）
+    声明           : 数据为估算值，仅供参考，不构成投资建议
+
 v1.2 优化要点:
 1. K线一次拉取, 行情与资金流共用 (消除 2x 网络请求)
 2. 多标的并发采集 (ThreadPoolExecutor), 整体耗时线性下降
@@ -141,7 +148,101 @@ def generate_mock_kline(code, days=5):
     return kline
 
 
+# ==================== 终端 UI 工具 ====================
+
+APP_NAME = "ETF 国家队资金监测系统"
+APP_AUTHOR = "安然 (yuppiez328)"
+APP_PROJECT = "https://cnb.cool/yuppiez328/etf-tracker"
+APP_LICENSE = "ETFTracker Non-Commercial License v1.0"
+
+# 彩色输出开关：非 TTY（重定向到文件/CI 日志）或 NO_COLOR 时自动关闭
+_USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+class C:
+    """ANSI 颜色/样式常量，_USE_COLOR 为 False 时全部降级为空串"""
+
+    RESET = "\033[0m" if _USE_COLOR else ""
+    BOLD = "\033[1m" if _USE_COLOR else ""
+    DIM = "\033[2m" if _USE_COLOR else ""
+    RED = "\033[31m" if _USE_COLOR else ""
+    GREEN = "\033[32m" if _USE_COLOR else ""
+    YELLOW = "\033[33m" if _USE_COLOR else ""
+    BLUE = "\033[34m" if _USE_COLOR else ""
+    MAGENTA = "\033[35m" if _USE_COLOR else ""
+    CYAN = "\033[36m" if _USE_COLOR else ""
+    GREY = "\033[90m" if _USE_COLOR else ""
+
+
+def _visual_width(text: str) -> int:
+    """近似计算显示宽度：CJK 与全角字符按 2 列计"""
+    width = 0
+    for ch in text:
+        width += (
+            2
+            if (
+                "\u1100" <= ch <= "\u115f"
+                or "\u2e80" <= ch <= "\ua4cf"
+                or "\uac00" <= ch <= "\ud7a3"
+                or "\uf900" <= ch <= "\ufaff"
+                or "\ufe30" <= ch <= "\ufe6f"
+                or "\uff00" <= ch <= "\uff60"
+            )
+            else 1
+        )
+    return width
+
+
+def _pad(text: str, width: int) -> str:
+    """按显示宽度右侧补空格"""
+    return text + " " * max(0, width - _visual_width(text))
+
+
+def ui_banner(title: str, subtitle: str = "", footer: str = "", width: int = 62) -> str:
+    """绘制圆角面板横幅"""
+    lines = ["╭" + "─" * (width - 2) + "╮"]
+    lines.append("│ " + _pad(f"{C.BOLD}{title}{C.RESET}", width - 4) + " │")
+    if subtitle:
+        lines.append("│ " + _pad(f"{C.DIM}{subtitle}{C.RESET}", width - 4) + " │")
+    lines.append("├" + "─" * (width - 2) + "┤")
+    for row in footer.splitlines() if footer else []:
+        lines.append("│ " + _pad(row, width - 4) + " │")
+    lines.append("╰" + "─" * (width - 2) + "╯")
+    return "\n".join(lines)
+
+
+def ui_section(title: str, width: int = 62) -> str:
+    """绘制分节标题：── 标题 ────"""
+    head = f"── {title} "
+    return f"{C.CYAN}{head}{'─' * max(0, width - _visual_width(head))}{C.RESET}"
+
+
+def ui_step(index: int, total: int, text: str, status: str = "") -> str:
+    """绘制进度步骤行（status 自带配色时不再叠加绿色）"""
+    head = f"  {C.DIM}[{index}/{total}]{C.RESET} {text}"
+    if not status:
+        return head
+    tone = "" if C.RESET and C.RESET in status else C.GREEN
+    tail = "" if C.RESET and status.endswith(C.RESET) else C.RESET
+    return f"{head} {tone}{status}{tail}"
+
+
+def ui_kv(key: str, value: str, tone: str = C.CYAN) -> str:
+    """绘制键值对行"""
+    return f"  {C.DIM}│{C.RESET} {key}  {tone}{value}{C.RESET}"
+
+
+def ui_rule(width: int = 62) -> str:
+    return f"{C.GREY}{'─' * width}{C.RESET}"
+
+
+def flow_tone(value: float) -> str:
+    """资金流正负配色：正红负绿（A股习惯）"""
+    return C.RED if value >= 0 else C.GREEN
+
+
 # ==================== 配置区 ====================
+
 CONFIG = {
     # 扩展至20+主流宽基ETF（覆盖视频中提及的核心标的）
     "etf_list": [
@@ -230,7 +331,7 @@ def _wind_http_fund(tool_name: str, params: dict) -> dict | None:
         resp = opener.open(req, timeout=60)
         text = resp.read().decode("utf-8", errors="replace")
     except Exception as e:
-        print(f"  Wind HTTP 调用失败: {e}")
+        print(f"  {C.YELLOW}Wind HTTP 调用失败:{C.RESET} {e}")
         return None
 
     if not text or not text.strip():
@@ -368,7 +469,7 @@ def get_etf_kline(code: str, market: str, days: int = 5) -> dict:
                 return {"code": code, "kline": _rows_to_kline(rows, days), "source": SRC_WIND}
             _remember_failure(code, SRC_WIND, "无返回数据")
         except Exception as e:
-            print(f"  Wind MCP 获取 {code} K线失败: {e}")
+            print(f"  {C.YELLOW}Wind MCP 获取 {code} K线失败:{C.RESET} {e}")
             _remember_failure(code, SRC_WIND, e)
 
     if _source_enabled("akshare") and AK_AVAILABLE:
@@ -390,7 +491,7 @@ def get_etf_kline(code: str, market: str, days: int = 5) -> dict:
                 return {"code": code, "kline": _rows_to_kline(rows, days), "source": SRC_AK}
             _remember_failure(code, SRC_AK, "返回数据不足")
         except Exception as e:
-            print(f"  akshare 获取 {code} K线失败: {e}")
+            print(f"  {C.YELLOW}akshare 获取 {code} K线失败:{C.RESET} {e}")
             _remember_failure(code, SRC_AK, e)
 
     if _source_enabled("mock"):
@@ -729,22 +830,30 @@ def generate_report(
     report_date = datetime.now().strftime("%Y%m%d")
     report_file = output or os.path.join(REPORT_DIR, f"report_{report_date}.md")
 
-    def log(*parts) -> None:
-        """进度日志; --quiet 时静默"""
-        if not quiet:
-            print(*parts)
+    if not quiet:
+        print()
+        print(
+            ui_banner(
+                f"📊  {APP_NAME}",
+                footer=(
+                    f"{C.DIM}{C.MAGENTA}监测标的{C.RESET}  {len(etf_list)} 只    "
+                    f"{C.MAGENTA}监测窗口{C.RESET}  {window_days} 日    "
+                    f"{C.MAGENTA}数据源{C.RESET}  {SOURCE_MODE}\n"
+                    f"{C.GREY}⏱  报告时间{C.RESET}  {report_time}\n"
+                    f"{C.GREY}🛰️  Wind MCP{C.RESET}  "
+                    f"{C.GREEN if WIND_MCP_AVAILABLE else C.YELLOW}"
+                    f"{'可用' if WIND_MCP_AVAILABLE else '不可用'}{C.RESET}    "
+                    f"{C.GREY}akshare{C.RESET}  "
+                    f"{C.GREEN if AK_AVAILABLE else C.YELLOW}"
+                    f"{'可用' if AK_AVAILABLE else '不可用'}{C.RESET}"
+                ),
+            )
+        )
 
-    log(f"\n{'=' * 60}")
-    log("  ETF 国家队资金监测系统")
-    log(f"  监测标的数量: {len(etf_list)} 只 | 监测窗口: {window_days} 日 | 并发度: {workers}")
-    log(
-        f"  数据源模式: {SOURCE_MODE} | Wind MCP: {'可用' if WIND_MCP_AVAILABLE else '不可用'} | akshare: {'可用' if AK_AVAILABLE else '不可用'}"
-    )
-    log(f"  报告时间: {report_time}")
-    log(f"{'=' * 60}\n")
+        # ============ 数据采集（单次K线拉取, 行情与资金流共用） ============
+        total_steps = 4
+        print(ui_step(1, total_steps, "📊 获取实时行情", "…"))
 
-    # ============ 数据采集（单次K线拉取, 行情与资金流共用） ============
-    log(f"📡 正在并发采集 {len(etf_list)} 只ETF K线（workers={workers}）...")
     kline_map = fetch_kline_batch(
         etf_list, days=window_days, workers=workers, show_progress=not quiet
     )
@@ -757,14 +866,45 @@ def generate_report(
         for etf in etf_list
     }
 
-    log(f"💰 正在计算{window_days}日资金流向...")
+    if not quiet:
+        ok_count = sum(1 for v in etf_info.values() if "error" not in v)
+        print(
+            "\033[1A\r\033[2K"
+            + ui_step(1, total_steps, "📊 获取实时行情", f"完成 {ok_count}/{len(etf_info)}")
+        )
+
+        print(ui_step(2, total_steps, f"💰 计算 {window_days} 日资金流向", "…"))
+
     flow_results = summarize_fund_flow(etf_list, kline_map)
 
-    log("📈 正在检测国家队信号...")
-    signals = detect_state_fund_signals(flow_results)
+    if not quiet:
+        print(
+            "\033[1A\r\033[2K"
+            + ui_step(2, total_steps, f"💰 计算 {window_days} 日资金流向", "完成")
+        )
 
-    log("🏆 正在构建ETF成交额排名...")
+        print(ui_step(3, total_steps, "🔥 检测国家队信号", "…"))
+
+    # 采集耗尽且无可用行情时才真正回退到自带降级链取数
+    if all("error" in v for v in etf_info.values()):
+        etf_info = {etf["code"]: get_etf_basic_info(etf["code"], etf["market"]) for etf in etf_list}
+
+    signals = detect_state_fund_signals(flow_results)
     scale_ranking = get_etf_scale_ranking(etf_info)
+
+    if not quiet:
+        print(
+            "\033[1A\r\033[2K"
+            + ui_step(
+                3,
+                total_steps,
+                "🔥 检测国家队信号",
+                f"{C.RED if signals else C.GREEN}{len(signals)} 条{C.RESET}",
+            )
+        )
+        print(ui_step(4, total_steps, "🏆 构建规模排名", "…"))
+        print("\033[1A\r\033[2K" + ui_step(4, total_steps, "🏆 构建规模排名", "完成"))
+        print()
 
     # 数据源统计: 按来源计数, 模拟数据占比过高时在报告内显著告警
     source_counter: dict = {}
@@ -776,11 +916,14 @@ def generate_report(
     if mock_share >= 0.5:
         source_summary += f" ⚠️ 模拟数据占比 {mock_share:.0%}，结果仅供自检/演示"
 
-    if FETCH_WARNINGS:
-        log(f"  ⚠️ 降级链告警 {len(FETCH_WARNINGS)} 条（详见报告末尾）")
+    if FETCH_WARNINGS and not quiet:
+        print(f"  ⚠️ 降级链告警 {len(FETCH_WARNINGS)} 条（详见报告末尾）")
 
     # ============ 生成 Markdown 报告 ============
     report = f"""# 📊 ETF 国家队资金监测报告
+
+> © 2026 安然（yuppiez328）· ETF Tracker · [项目地址](https://cnb.cool/yuppiez328/etf-tracker)
+> 许可：ETFTracker Non-Commercial License v1.0（不准商业 · 必须署名）
 
 **生成时间**：{report_time}
 **数据来源**：{source_summary if source_summary else "Wind MCP / akshare"}
@@ -972,9 +1115,13 @@ def generate_report(
     report += f"""
 ---
 
-*本报告由 ETF 国家队监测系统自动生成*
-*数据来源于 Wind MCP Skill / akshare，资金流为估算值，仅供参考*
-*生成时间：{report_time}*
+> **© 2026 安然（yuppiez328）· ETF Tracker**
+> 项目地址：https://cnb.cool/yuppiez328/etf-tracker
+> 许可协议：ETFTracker Non-Commercial License v1.0 — **不准商业使用 · 必须保留署名**
+>
+> *本报告由 ETF 国家队监测系统自动生成*
+> *数据来源于 Wind MCP Skill / akshare，资金流为估算值，仅供参考，不构成投资建议*
+> *生成时间：{report_time}*
 """
 
     os.makedirs(os.path.dirname(os.path.abspath(report_file)), exist_ok=True)
@@ -987,40 +1134,72 @@ def generate_report(
 
     # ============ 控制台摘要输出 ============
     if quiet:
+        # 静默模式: stdout 仅输出报告路径, 适配 CI / 定时任务
         print(report_file)
         return report_file, report
 
-    log(f"\n{'=' * 60}")
-    log(f"  ✅ 报告生成完成: {report_file}")
-    print(f"{'=' * 60}")
+    conf_tone = {"高": C.RED, "中": C.YELLOW, "低": C.GREEN}
+    conf_mark = {"高": "🔴", "中": "🟡", "低": "🟢"}
 
-    # 控制台打印信号摘要
+    print(ui_section("🔥 国家队信号摘要"))
     if signals:
-        print("\n🔴 国家队信号摘要:")
         for s in signals[:5]:
+            tone = conf_tone.get(s["confidence"], C.RESET)
+            mark = conf_mark.get(s["confidence"], "•")
+            flow_text = f"净流入 {s['total_net_flow_yi']} 亿"
             print(
-                f"  [{s['confidence']}] {s['signal_type']}: {s['name']} ({s['code']}) "
-                f"→ {window_days}日净流入 {s['total_net_flow_yi']}亿, 趋势: {s['trend']}"
+                f"  {mark} {tone}{s['confidence']}置信度{C.RESET}  {s['signal_type']}  "
+                f"{C.BOLD}{s['name']}{C.RESET} {C.GREY}({s['code']}){C.RESET}"
+            )
+            print(
+                f"     └─ {window_days} 日 {flow_tone(s['total_net_flow_yi'])}"
+                f"{flow_text}{C.RESET}  ·  趋势 {s['trend']}"
             )
     else:
-        print("\n📉 未检测到明显的国家队操作信号")
+        print(f"  {C.GREEN}📉 未检测到明显的国家队操作信号{C.RESET}")
 
-    # 控制台打印资金流摘要
-    print("\n💰 整体资金流:")
-    print(f"  📥 总净流入: {total_inflow:.2f} 亿")
-    print(f"  📤 总净流出: {total_outflow:.2f} 亿")
-    print(f"  📊 净资金流向: {'净流入' if net_flow >= 0 else '净流出'} {abs(net_flow):.2f} 亿")
+    print()
+    print(ui_section("💰 资金总览"))
+    print(ui_kv("📥  总净流入", f"+{total_inflow:.2f} 亿", C.RED))
+    print(ui_kv("📤  总净流出", f"-{total_outflow:.2f} 亿", C.GREEN))
+    print(
+        ui_kv(
+            "📊  净流向  ",
+            f"{'净流入 +' if net_flow >= 0 else '净流出 -'}{abs(net_flow):.2f} 亿",
+            flow_tone(net_flow) + C.BOLD,
+        )
+    )
 
-    print("\n📈 净流入TOP5:")
-    for item in flow_results[:5]:
-        print(f"  {item['name']} ({item['code']}): +{item['total_net_flow_yi']}亿, {item['trend']}")
+    print()
+    print(ui_section("📈 净流入 TOP5"))
+    for rank, item in enumerate(flow_results[:5], 1):
+        value = item["total_net_flow_yi"]
+        print(
+            f"  {C.DIM}{rank}.{C.RESET} {_pad(item['name'], 22)} {C.GREY}{item['code']}{C.RESET}  "
+            f"{flow_tone(value)}{'+' if value >= 0 else ''}{value} 亿{C.RESET}  {C.DIM}{item['trend']}{C.RESET}"
+        )
 
-    print("\n📉 净流出TOP3:")
-    for item in sorted(
+    outflow_top3 = sorted(
         (x for x in flow_results if x["total_net_flow_yi"] < 0),
         key=lambda x: x["total_net_flow_yi"],
-    )[:3]:
-        print(f"  {item['name']} ({item['code']}): {item['total_net_flow_yi']}亿, {item['trend']}")
+    )[:3]
+    if outflow_top3:
+        print()
+        print(ui_section("📉 净流出 TOP3"))
+        for rank, item in enumerate(outflow_top3, 1):
+            value = item["total_net_flow_yi"]
+            print(
+                f"  {C.DIM}{rank}.{C.RESET} {_pad(item['name'], 22)} {C.GREY}{item['code']}{C.RESET}  "
+                f"{flow_tone(value)}{value} 亿{C.RESET}  {C.DIM}{item['trend']}{C.RESET}"
+            )
+
+    print()
+    print(ui_section("📄 输出"))
+    print(ui_kv("报告文件", report_file, C.CYAN))
+    print()
+    print(f"  {C.GREEN}{C.BOLD}✅ 报告生成完成{C.RESET}")
+    print(f"  {C.GREY}© {APP_AUTHOR} · {APP_LICENSE} · 不准商业 · 必须署名{C.RESET}")
+    print()
 
     return report_file, report
 
@@ -1039,7 +1218,7 @@ def archive_to_daily_reports(
     with open(archive_file, "w", encoding="utf-8") as f:
         f.write(report_content)
     if not quiet:
-        print(f"  📁 已归档至: {archive_file}")
+        print(f"  {C.DIM}│{C.RESET} 📁 已归档至  {C.CYAN}{archive_file}{C.RESET}")
     return archive_file
 
 
