@@ -6,11 +6,15 @@
 #   ./run_for_quant_system.ps1                      # 默认 5 日窗口
 #   ./run_for_quant_system.ps1 -Days 10             # 10 日窗口
 #   ./run_for_quant_system.ps1 -Source mock         # 演示模式自检
+#   ./run_for_quant_system.ps1 -Codes 510300,588000 -Workers 4   # 只盯指定标的
 
 param(
     [int]$Days = 5,
     [string]$Source = "auto",
     [string]$ArchiveDir = "",
+    [string]$Codes = "",
+    [int]$Workers = 8,
+    [switch]$Quiet,
     [switch]$NoArchive
 )
 
@@ -28,7 +32,13 @@ if (-not $ArchiveDir) {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tracker = Join-Path $scriptDir "etf_tracker.py"
 
-$args = @("--source", $Source, "--days", $Days)
+$args = @("--source", $Source, "--days", $Days, "--workers", $Workers)
+if ($Codes) {
+    $args += "--codes", $Codes
+}
+if ($Quiet) {
+    $args += "--quiet"
+}
 if ($NoArchive) {
     $args += "--no-archive"
 } else {
@@ -37,7 +47,8 @@ if ($NoArchive) {
 
 Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] ETF-tracker 盘前监测启动"
 Write-Host "  归档目录: $ArchiveDir"
-Write-Host "  数据源: $Source | 窗口: $Days 日"
+Write-Host "  数据源: $Source | 窗口: $Days 日 | 并发: $Workers"
+if ($Codes) { Write-Host "  指定标的: $Codes" }
 
 & python $tracker @args
 

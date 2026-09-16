@@ -34,8 +34,14 @@ python etf_tracker.py
 # 指定数据源与窗口
 python etf_tracker.py --source akshare --days 10
 
+# 只盯几只标的，并发 4 线程采集
+python etf_tracker.py --codes 510300,588000,512880 --workers 4
+
 # 演示模式（不访问网络，用于自检）
 python etf_tracker.py --source mock --no-archive
+
+# 静默模式（CI / 定时任务，stdout 只输出报告路径）
+python etf_tracker.py --quiet --output /var/reports/etf.md
 ```
 
 ### 4. 查看报告
@@ -55,6 +61,11 @@ python etf_tracker.py --source mock --no-archive
 | `--days` | 5 | 资金流监测窗口天数 |
 | `--source` | auto | 数据源模式：`auto`（按优先级降级）/ `wind` / `akshare` / `mock`（强制演示） |
 | `--top` | 15 | 报告展示的排名条数 |
+| `--codes` | 全部 | 仅监测指定代码，逗号分隔（如 `510300,588000`），未命中时回退全量 |
+| `--workers` | 8 | 并发采集线程数，`1` 为串行 |
+| `--output` | `reports/report_YYYYMMDD.md` | 显式指定报告输出路径，父目录自动创建 |
+| `--no-latest` | 关闭 | 不写入 `reports/latest.md` |
+| `--quiet` | 关闭 | 静默模式，stdout 仅输出报告路径 |
 | `--no-archive` | 关闭 | 不归档到每日报告目录 |
 | `--archive-dir` | 环境变量 > `reports/archive` | 归档根目录 |
 
@@ -68,6 +79,14 @@ python etf_tracker.py --source mock --no-archive
 | 资金流向 | 分析最近N天净流入/流出情况（涨跌幅方向 × 成交额估算） |
 | 信号监测 | 当净流入超过10亿时标记为潜在国家队信号 |
 | 规模排名 | 展示ETF成交额排名（国家队偏好大盘ETF）|
+| 数据源健康度 | 按实际来源统计覆盖标的数与占比，模拟数据占比 ≥50% 时在报告内显著告警 |
+| 降级链留痕 | 数据源失败的标的与原因写入报告末尾，不再静默吞掉 |
+
+### 性能设计
+
+- **单次采集**：K线只拉一次，行情快照由同一份K线推导（旧版每只 ETF 请求 2 次，请求量减半）
+- **并发采集**：24 只标的默认 8 线程并发，整体耗时约为串行的 1/4~1/3
+- **纯计算可测**：`summarize_fund_flow()` 与网络层解耦，测试不依赖网络
 
 ---
 
@@ -132,9 +151,19 @@ CONFIG = {
 ```bash
 # lint + format
 pip install ruff
-ruff check etf_tracker.py
-ruff format etf_tracker.py
+ruff check .
+ruff format .
+
+# 单元测试（不依赖网络）
+pip install -e . pytest
+pytest -q
+
+# 端到端冒烟（mock 数据源）
+python etf_tracker.py --source mock --no-archive --quiet --output /tmp/report.md
 ```
+
+CI 覆盖三档：`lint`（ruff check + format）、`test`（3.10/3.12 双版本 pytest）、
+`smoke`（mock 端到端跑通并断言报告关键章节）。
 
 ruff 规则配置见 `pyproject.toml`（BLE001/DTZ005/PLW1510 为该工具的设计选择豁免）。
 
