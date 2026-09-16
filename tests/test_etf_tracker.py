@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import etf_tracker
 
-
 # ==================== 测试数据构造 ====================
 
 
@@ -34,19 +33,33 @@ def make_kline(flows):
 
 
 @pytest.fixture
-def patch_kline(monkeypatch):
-    """替换 get_etf_kline，返回 {code: kline_rows} 映射驱动的数据源"""
+def patch_collect(monkeypatch):
+    """替换 collect_etf_data，返回 {code: kline_rows} 映射驱动的假数据源"""
 
     def _patch(code_kline_map, source="测试源"):
-        def fake_get_etf_kline(code, market, days=5):
+        def fake_collect(code, market, days=5):
             rows = code_kline_map.get(code)
             if rows is None:
                 return {"code": code, "error": "所有数据源不可用"}
-            return {"code": code, "kline": rows[:days], "source": source}
+            kline = rows[:days]
+            return {
+                "code": code,
+                "kline": kline,
+                "source": source,
+                "info": etf_tracker._snapshot_from_kline(code, kline, source),
+            }
 
-        monkeypatch.setattr(etf_tracker, "get_etf_kline", fake_get_etf_kline)
+        monkeypatch.setattr(etf_tracker, "collect_etf_data", fake_collect)
+        return fake_collect
 
     return _patch
+
+
+@pytest.fixture(autouse=True)
+def clean_warnings():
+    etf_tracker.reset_warnings()
+    yield
+    etf_tracker.reset_warnings()
 
 
 # ==================== generate_mock_kline ====================
@@ -64,10 +77,10 @@ def test_generate_mock_kline_structure():
 # ==================== calculate_fund_flow_summary ====================
 
 
-def test_flow_summary_sorting_and_math(patch_kline):
+def test_flow_summary_sorting_and_math(patch_collect):
     inflow = make_kline([(1.0, 1e9)] * 5)  # 5日全流入 → 累计 +5亿
     outflow = make_kline([(-1.0, 1e9)] * 5)  # 5日全流出 → 累计 -5亿
-    patch_kline({"510300": inflow, "510500": outflow})
+    patch_collect({"510300": inflow, "510500": outflow})
 
     results = etf_tracker.calculate_fund_flow_summary(
         [
@@ -88,12 +101,12 @@ def test_flow_summary_sorting_and_math(patch_kline):
     assert results[1]["trend"] == "连续流出"
 
 
-def test_flow_summary_trend_mixed(patch_kline):
+def test_flow_summary_trend_mixed(patch_collect):
     # 4正1负 → 以流入为主；4负1正 → 以流出为主；3正2负 → 中性
     mostly_in = make_kline([(1.0, 1e8)] * 4 + [(-1.0, 1e8)])
     mostly_out = make_kline([(-1.0, 1e8)] * 4 + [(1.0, 1e8)])
     neutral = make_kline([(1.0, 1e8)] * 3 + [(-1.0, 1e8)] * 2)
-    patch_kline({"A": mostly_in, "B": mostly_out, "C": neutral})
+    patch_collect({"A": mostly_in, "B": mostly_out, "C": neutral})
 
     etfs = [{"code": c, "name": c, "market": "sh", "category": "t"} for c in "ABC"]
     results = {r["code"]: r["trend"] for r in etf_tracker.calculate_fund_flow_summary(etfs, days=5)}
@@ -103,8 +116,8 @@ def test_flow_summary_trend_mixed(patch_kline):
     assert results["C"] == "中性"
 
 
-def test_flow_summary_skips_error_codes(patch_kline):
-    patch_kline({"510300": make_kline([(1.0, 1e9)] * 5)})
+def test_flow_summary_skips_error_codes(patch_collect):
+    patch_collect({"510300": make_kline([(1.0, 1e9)] * 5)})
     results = etf_tracker.calculate_fund_flow_summary(
         [
             {"code": "510300", "name": "ok", "market": "sh", "category": "c"},
@@ -226,20 +239,26 @@ def test_parse_args_rejects_bad_source():
 # ==================== fetch_kline_batch / summarize_fund_flow ====================
 
 
-def test_fetch_kline_batch_concurrent(monkeypatch):
+def test_collect_batch_concurrent(monkeypatch):
     """并发批量采集: 每个 code 恰好被调用一次, 结果完整"""
     calls = []
 
-    def fake_get_etf_kline(code, market, days=5):
+    def fake_collect(code, market, days=5):
         calls.append(code)
-        return {"code": code, "kline": make_kline([(1.0, 1e9)] * 5), "source": "测试源"}
+        kline = make_kline([(1.0, 1e9)] * 5)
+        return {
+            "code": code,
+            "kline": kline,
+            "source": "测试源",
+            "info": etf_tracker._snapshot_from_kline(code, kline, "测试源"),
+        }
 
-    monkeypatch.setattr(etf_tracker, "get_etf_kline", fake_get_etf_kline)
+    monkeypatch.setattr(etf_tracker, "collect_etf_data", fake_collect)
     etfs = [
         {"code": c, "name": c, "market": "sh", "category": "t"}
         for c in ["510300", "510500", "588000", "512100", "518880"]
     ]
-    result = etf_tracker.fetch_kline_batch(etfs, days=5, workers=4, show_progress=False)
+    result = etf_tracker.collect_batch(etfs, days=5, workers=4)
 
     assert set(result) == {"510300", "510500", "588000", "512100", "518880"}
     assert sorted(calls) == sorted(result)  # 无重复请求
@@ -247,40 +266,45 @@ def test_fetch_kline_batch_concurrent(monkeypatch):
         assert len(res["kline"]) == 5
 
 
-def test_fetch_kline_batch_serial_matches_concurrent(monkeypatch):
+def test_collect_batch_serial_matches_concurrent(monkeypatch):
     """串行与并发结果一致（workers=1 vs workers=8）"""
 
-    def fake_get_etf_kline(code, market, days=5):
-        return {"code": code, "kline": make_kline([(0.5, 1e8)] * days), "source": "s"}
+    def fake_collect(code, market, days=5):
+        kline = make_kline([(0.5, 1e8)] * days)
+        return {
+            "code": code,
+            "kline": kline,
+            "source": "s",
+            "info": etf_tracker._snapshot_from_kline(code, kline, "s"),
+        }
 
-    monkeypatch.setattr(etf_tracker, "get_etf_kline", fake_get_etf_kline)
+    monkeypatch.setattr(etf_tracker, "collect_etf_data", fake_collect)
     etfs = [{"code": c, "name": c, "market": "sh", "category": "t"} for c in "ABCDEFG"]
-    serial = etf_tracker.fetch_kline_batch(etfs, days=5, workers=1, show_progress=False)
-    paral = etf_tracker.fetch_kline_batch(etfs, days=5, workers=8, show_progress=False)
+    serial = etf_tracker.collect_batch(etfs, days=5, workers=1)
+    paral = etf_tracker.collect_batch(etfs, days=5, workers=8)
     assert serial == paral
 
 
-def test_fetch_kline_batch_empty_list():
-    assert etf_tracker.fetch_kline_batch([], days=5, workers=4, show_progress=False) == {}
+def test_collect_batch_empty_list():
+    assert etf_tracker.collect_batch([], days=5, workers=4) == {}
 
 
-def test_summarize_fund_flow_streaks(patch_kline):
+def test_summarize_fund_flow_streaks():
     """连续流入/流出天数统计: 3连流入后2连流出"""
     rows = make_kline([(1.0, 1e9)] * 3 + [(-1.0, 1e9)] * 2)
-    kline_map = {"X": {"code": "X", "kline": rows, "source": "s"}}
     result = etf_tracker.summarize_fund_flow(
-        [{"code": "X", "name": "X", "market": "sh", "category": "c"}], kline_map
+        {"code": "X", "name": "X", "market": "sh", "category": "c"}, rows, "s"
     )
-    assert result[0]["streak_in"] == 3
-    assert result[0]["streak_out"] == 2
-    assert result[0]["trend"] == "中性"
-    assert result[0]["total_net_flow_yi"] == pytest.approx(10.0)  # 3亿... 3×10亿-2×10亿
+    assert result["longest_inflow_days"] == 3
+    assert result["longest_outflow_days"] == 2
+    assert result["trend"] == "中性"
+    assert result["total_net_flow_yi"] == pytest.approx(10.0)  # 3×10亿 - 2×10亿
 
 
 def test_summarize_fund_flow_skips_empty_kline():
-    result = etf_tracker.summarize_fund_flow(
-        [{"code": "X", "name": "X", "market": "sh", "category": "c"}],
-        {"X": {"code": "X", "kline": [], "source": "s"}},
+    collected = {"X": {"code": "X", "kline": [], "source": "s"}}
+    result = etf_tracker.summarize_collected(
+        [{"code": "X", "name": "X", "market": "sh", "category": "c"}], collected
     )
     assert result == []
 
@@ -288,57 +312,61 @@ def test_summarize_fund_flow_skips_empty_kline():
 # ==================== get_etf_basic_info 复用K线 ====================
 
 
-def test_basic_info_reuses_kline_without_fetch(monkeypatch):
-    """传入 kline 时不触发任何网络请求"""
+def test_snapshot_reuses_kline_without_fetch(monkeypatch):
+    """行情快照由已采集 K 线推导，不触发任何网络请求"""
 
     def boom(*_a, **_k):
         raise AssertionError("传 kline 时不应再请求数据源")
 
-    monkeypatch.setattr(etf_tracker, "get_etf_kline", boom)
+    monkeypatch.setattr(etf_tracker, "collect_etf_data", boom)
     kline = make_kline([(1.0, 1e9), (2.0, 2e9)])
-    info = etf_tracker.get_etf_basic_info("510300", "sh", kline=kline)
+    info = etf_tracker._snapshot_from_kline("510300", kline, "测试源")
 
     assert info["latest_price"] == kline[-1]["close"]
     assert info["change_pct"] == kline[-1]["change_pct"]
     assert info["amount"] == kline[-1]["amount"]
-    assert info["source"] == "K线复用"
+    assert info["source"] == "测试源"
 
 
-def test_basic_info_handles_empty_kline():
-    info = etf_tracker.get_etf_basic_info("510300", "sh", kline=[])
-    assert "error" in info
+def test_collect_etf_data_returns_error_when_all_sources_down(monkeypatch):
+    monkeypatch.setattr(etf_tracker, "SOURCE_CHAIN", ())
+    monkeypatch.setattr(etf_tracker, "SOURCE_MODE", "wind")
+    result = etf_tracker.collect_etf_data("510300", "sh", days=5)
+    assert "error" in result
 
 
 # ==================== select_etf_list ====================
 
 
-def test_select_etf_list_none_returns_all():
-    assert len(etf_tracker.select_etf_list(None)) == len(etf_tracker.CONFIG["etf_list"])
+def test_select_etfs_none_returns_all():
+    assert len(etf_tracker.select_etfs(None)) == len(etf_tracker.CONFIG["etf_list"])
 
 
-def test_select_etf_list_filters_codes():
-    picked = etf_tracker.select_etf_list("510300, 588000")
+def test_select_etfs_filters_codes():
+    picked = etf_tracker.select_etfs("510300, 588000")
     assert [e["code"] for e in picked] == ["510300", "588000"]
 
 
-def test_select_etf_list_unknown_code_falls_back_all():
-    assert len(etf_tracker.select_etf_list("999999")) == len(etf_tracker.CONFIG["etf_list"])
+def test_select_etfs_rejects_unknown_code():
+    with pytest.raises(SystemExit):
+        etf_tracker.select_etfs("999999")
 
 
-def test_select_etf_list_partial_hit_keeps_valid():
-    picked = etf_tracker.select_etf_list("510300,999999")
-    assert [e["code"] for e in picked] == ["510300"]
+def test_select_etfs_rejects_partial_unknown_code():
+    with pytest.raises(SystemExit):
+        etf_tracker.select_etfs("510300,999999")
 
 
 # ==================== FETCH_WARNINGS 留痕 ====================
 
 
 def test_remember_failure_capped():
-    etf_tracker.FETCH_WARNINGS.clear()
-    for i in range(150):
-        etf_tracker._remember_failure(f"code{i}", "akshare", "boom")
-    assert len(etf_tracker.FETCH_WARNINGS) == 100
-    etf_tracker.FETCH_WARNINGS.clear()
+    etf_tracker.reset_warnings()
+    for i in range(etf_tracker.MAX_FETCH_WARNINGS + 50):
+        etf_tracker.record_failure(f"code{i}", "采集", "akshare", "boom")
+    assert len(etf_tracker.FETCH_WARNINGS) == etf_tracker.MAX_FETCH_WARNINGS
+    etf_tracker.reset_warnings()
+    assert etf_tracker.FETCH_WARNINGS == []
 
 
 def test_parse_args_new_options():

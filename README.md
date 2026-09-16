@@ -86,10 +86,19 @@ python etf_tracker.py --quiet --output /var/reports/etf.md
 
 ### 4 · 查看报告
 
+报告自动生成在 `reports/` 目录下：
+
 ```bash
 cat reports/latest.md          # 最新报告
 ls  reports/archive/           # 按日归档
 ```
+
+- `latest.md` - 最新报告
+- `report_YYYYMMDD.md` - 按日归档报告
+- `report_YYYYMMDD.json` - **机器可读产物**，供主量化系统直接消费，无需解析 Markdown
+- `etf_tracker.log` - 结构化日志（`--quiet` 模式）
+
+默认归档至 `reports/archive/YYYY-MM-DD/`，可通过 `--archive-dir` 或环境变量 `ETF_TRACKER_ARCHIVE_DIR` 重定向。
 
 ---
 
@@ -128,13 +137,25 @@ ls  reports/archive/           # 按日归档
 | `--days` | `5` | 资金流监测窗口天数 |
 | `--source` | `auto` | 数据源：`auto` 降级 / `wind` / `akshare` / `mock` |
 | `--top` | `15` | 报告展示的排名条数 |
-| `--codes` | 全部 | 仅监测指定代码，逗号分隔（如 `510300,588000`），未命中时回退全量 |
+| `--codes` | 全部 | 只监测指定标的，逗号分隔（如 `510300,588000`），未知代码直接报错退出 |
 | `--workers` | `8` | 并发采集线程数，`1` 为串行 |
 | `--output` | `reports/report_YYYYMMDD.md` | 显式指定报告输出路径，父目录自动创建 |
 | `--no-latest` | 关闭 | 不写入 `reports/latest.md` |
-| `--quiet` | 关闭 | 静默模式，stdout 仅输出报告路径 |
+| `--no-json` | 关闭 | 不产出 `report.json`（机器可读产物） |
+| `--quiet` | 关闭 | 静默模式：stdout 仅输出报告路径，诊断信息写入 `reports/etf_tracker.log` |
 | `--no-archive` | 关闭 | 不归档到每日报告目录 |
 | `--archive-dir` | 环境变量 `ETF_TRACKER_ARCHIVE_DIR` > `reports/archive` | 归档根目录 |
+| `--log-level` | INFO | 日志级别：`DEBUG`/`INFO`/`WARNING`/`ERROR` |
+
+### 定时任务 / 主系统集成示例
+
+```bash
+# 只盯核心宽基，静默输出路径，不归档（stdout 可直接被上游脚本消费）
+python etf_tracker.py --codes 510300,510500,159915 --quiet --no-archive
+
+# 全部标的都采集失败时退出码为 1，便于定时任务告警
+python etf_tracker.py --quiet || echo "ETF 数据采集失败" | mail -s alert ops@example.com
+```
 
 ---
 
@@ -151,18 +172,20 @@ ls  reports/archive/           # 按日归档
 
 | 功能 | 说明 |
 |------|------|
-| 实时行情 | 监控列表中ETF的最新价格和涨跌幅 |
-| 资金流向 | 分析最近N天净流入/流出情况（涨跌幅方向 × 成交额估算） |
-| 信号监测 | 当净流入超过10亿时标记为潜在国家队信号 |
+| 实时行情 | 监控列表中ETF的最新价格和涨跌幅（由同一份 K 线推导，不额外请求） |
+| 资金流向 | 分析最近N天净流入/流出情况（涨跌幅方向 × 成交额估算），含最长连续流入/流出天数 |
+| 信号监测 | 按 2/10/50 亿阈值分级，标记潜在国家队加仓/减仓信号 |
 | 规模排名 | 展示ETF成交额排名（国家队偏好大盘ETF）|
 | 数据源健康度 | 按实际来源统计覆盖标的数与占比，模拟数据占比 ≥50% 时在报告内显著告警 |
+| 机器可读产物 | `report.json`（schema_version 1.0）含信号、资金流、健康度与失败留痕 |
 | 降级链留痕 | 数据源失败的标的与原因写入报告末尾，不再静默吞掉 |
 
-### 性能设计
+### 工程设计
 
-- **单次采集**：K线只拉一次，行情快照由同一份K线推导（旧版每只 ETF 请求 2 次，请求量减半）
-- **并发采集**：24 只标的默认 8 线程并发，整体耗时约为串行的 1/4~1/3
-- **纯计算可测**：`summarize_fund_flow()` 与网络层解耦，测试不依赖网络
+- **单次采集**：每只标的只发起 1 次 K 线请求，行情快照由同一份 K 线推导（旧版每只 ETF 请求 2 次，请求量减半）
+- **并发采集**：线程池批量拉取，`--workers` 可调（实测 24 只 3.6s → 0.45s，约 8 倍）
+- **层次解耦**：数据源 / 分析计算 / 报告渲染三层分离，纯计算函数可离线单测
+- **结构化日志**：`logging` 模块 + 级别控制，替代裸 `print`
 
 ---
 
@@ -217,20 +240,19 @@ CONFIG = {
 # lint + format
 pip install ruff
 ruff check .
-ruff format .
+ruff format --check .
 
-# 单元测试（不依赖网络）
+# 单测（不依赖网络）
 pip install -e . pytest
-pytest -q
+pytest -v
 
-# 端到端冒烟（mock 数据源）
+# 离线端到端自检（不访问网络，校验 md/json 产物与告警文案）
 python etf_tracker.py --source mock --no-archive --quiet --output /tmp/report.md
 ```
 
-CI 覆盖三档：`lint`（ruff check + format）、`test`（3.10/3.12 双版本 pytest）、
-`smoke`（mock 端到端跑通并断言报告关键章节）。
-
 ruff 规则配置见 `pyproject.toml`（`BLE001` / `DTZ005` / `PLW1510` / `S110` 为该工具的设计选择豁免）。
+CI 覆盖三档：`lint`（ruff check + format）、`test`（3.10/3.12 双版本 pytest）、
+`smoke`（mock 端到端跑通并断言报告关键章节与 JSON 产物）。
 
 ```text
 etf_tracker.py          主程序：数据源探测 / 资金流估算 / 信号检测 / 报告与终端渲染

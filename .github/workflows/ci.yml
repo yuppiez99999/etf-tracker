@@ -37,7 +37,7 @@ jobs:
         run: pytest -v
 
   smoke:
-    # mock 数据源端到端冒烟：不依赖网络，验证报告可生成且含关键章节
+    # 端到端冒烟：不依赖网络与凭证，验证报告与 JSON 产物可正常生成
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,10 +46,20 @@ jobs:
           python-version: "3.12"
       - name: Install package
         run: pip install -e .
-      - name: Run tracker in mock mode
+      - name: Run mock end-to-end
         run: python etf_tracker.py --source mock --no-archive --quiet --output /tmp/report.md
-      - name: Assert report sections
+      - name: Verify artifacts
         run: |
+          set -e
+          test -s /tmp/report.md
+          test -s /tmp/report.json
           for section in "国家队信号检测" "资金流向TOP10" "数据源健康度"; do
             grep -q "$section" /tmp/report.md || { echo "missing section: $section"; exit 1; }
           done
+          grep -q "数据源健康度告警" /tmp/report.md
+          python -c "import json;d=json.load(open('/tmp/report.json'));assert d['schema_version']=='1.0';assert len(d['fund_flow'])==24;print('json ok', d['summary'])"
+      - name: Verify unknown code exits non-zero
+        run: |
+          if python etf_tracker.py --source mock --codes 999999 --quiet >/dev/null 2>&1; then
+            echo "expected non-zero exit for unknown code"; exit 1
+          fi

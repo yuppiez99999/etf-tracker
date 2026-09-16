@@ -7,6 +7,7 @@
 #   ./run_for_quant_system.ps1 -Days 10             # 10 日窗口
 #   ./run_for_quant_system.ps1 -Source mock         # 演示模式自检
 #   ./run_for_quant_system.ps1 -Codes 510300,588000 -Workers 4   # 只盯指定标的
+#   ./run_for_quant_system.ps1 -Quiet               # 静默，仅输出报告路径
 
 param(
     [int]$Days = 5,
@@ -51,5 +52,10 @@ Write-Host "  数据源: $Source | 窗口: $Days 日 | 并发: $Workers"
 if ($Codes) { Write-Host "  指定标的: $Codes" }
 
 & python $tracker @args
+$code = $LASTEXITCODE
 
+if ($code -ne 0) {
+    Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] ETF-tracker 盘前监测失败 (退出码 $code)" -ForegroundColor Red
+    exit $code
+}
 Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] ETF-tracker 盘前监测完成"
