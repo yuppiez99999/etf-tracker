@@ -16,9 +16,9 @@ jobs:
       - name: Install ruff
         run: pip install ruff
       - name: Ruff check
-        run: ruff check etf_tracker.py tests/
+        run: ruff check .
       - name: Ruff format check
-        run: ruff format --check etf_tracker.py tests/
+        run: ruff format --check .
 
   test:
     runs-on: ubuntu-latest
@@ -34,3 +34,21 @@ jobs:
         run: pip install -e .
       - name: Run tests
         run: pytest -v
+
+  smoke:
+    # 端到端冒烟：不依赖网络与凭证，验证报告与 JSON 产物可正常生成
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run mock end-to-end
+        run: python etf_tracker.py --source mock --no-archive --quiet --output /tmp/report.md
+      - name: Verify artifacts
+        run: |
+          set -e
+          test -s /tmp/report.md
+          test -s /tmp/report.json
+          grep -q "数据源健康度告警" /tmp/report.md
+          python -c "import json;d=json.load(open('/tmp/report.json'));assert d['schema_version']=='1.0';assert len(d['fund_flow'])==24;print('json ok', d['summary'])"
