@@ -23,6 +23,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
     steps:
@@ -31,7 +32,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package
-        run: pip install -e .
+        run: pip install -e . pytest
       - name: Run tests
         run: pytest -v
 
@@ -43,6 +44,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install package
+        run: pip install -e .
       - name: Run mock end-to-end
         run: python etf_tracker.py --source mock --no-archive --quiet --output /tmp/report.md
       - name: Verify artifacts
@@ -50,5 +53,13 @@ jobs:
           set -e
           test -s /tmp/report.md
           test -s /tmp/report.json
+          for section in "国家队信号检测" "资金流向TOP10" "数据源健康度"; do
+            grep -q "$section" /tmp/report.md || { echo "missing section: $section"; exit 1; }
+          done
           grep -q "数据源健康度告警" /tmp/report.md
           python -c "import json;d=json.load(open('/tmp/report.json'));assert d['schema_version']=='1.0';assert len(d['fund_flow'])==24;print('json ok', d['summary'])"
+      - name: Verify unknown code exits non-zero
+        run: |
+          if python etf_tracker.py --source mock --codes 999999 --quiet >/dev/null 2>&1; then
+            echo "expected non-zero exit for unknown code"; exit 1
+          fi

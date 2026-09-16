@@ -10,11 +10,19 @@ ETF 国家队资金监测系统
 
 数据来源: Wind MCP Skill (优先) / akshare (备选) / 模拟数据 (兜底演示)
 
+版权与许可 / Copyright & License
+    作者 (Author)  : 安然 (yuppiez328)
+    项目 (Project) : https://cnb.cool/yuppiez328/etf-tracker
+    许可 (License) : ETFTracker Non-Commercial License v1.0
+    限制           : 不准商业使用，必须保留署名（详见 LICENSE 文件）
+    声明           : 数据为估算值，仅供参考，不构成投资建议
+
 工程设计:
-    1. 单标的只发起一次 K 线请求, 行情快照由同一份 K 线推导 (请求量减半)
-    2. 批量采集走线程池, --workers 可调
+    1. 单标的只发起一次 K 线请求, 行情快照由同一份 K 线推导 (消除 2x 网络请求)
+    2. 批量采集走线程池, --workers 可调, 整体耗时线性下降
     3. 网络层 / 计算层 / 渲染层分离, 计算层可离线单测
     4. 结构化日志 (logging), 异常不再静默; 失败原因汇总进报告
+    5. --codes / --output / --quiet / --workers / --no-json 等 CLI 能力
 """
 
 import argparse
@@ -205,7 +213,101 @@ def generate_mock_kline(code, days=5):
     return kline
 
 
+# ==================== 终端 UI 工具 ====================
+
+APP_NAME = "ETF 国家队资金监测系统"
+APP_AUTHOR = "安然 (yuppiez328)"
+APP_PROJECT = "https://cnb.cool/yuppiez328/etf-tracker"
+APP_LICENSE = "ETFTracker Non-Commercial License v1.0"
+
+# 彩色输出开关：非 TTY（重定向到文件/CI 日志）或 NO_COLOR 时自动关闭
+_USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+class C:
+    """ANSI 颜色/样式常量，_USE_COLOR 为 False 时全部降级为空串"""
+
+    RESET = "\033[0m" if _USE_COLOR else ""
+    BOLD = "\033[1m" if _USE_COLOR else ""
+    DIM = "\033[2m" if _USE_COLOR else ""
+    RED = "\033[31m" if _USE_COLOR else ""
+    GREEN = "\033[32m" if _USE_COLOR else ""
+    YELLOW = "\033[33m" if _USE_COLOR else ""
+    BLUE = "\033[34m" if _USE_COLOR else ""
+    MAGENTA = "\033[35m" if _USE_COLOR else ""
+    CYAN = "\033[36m" if _USE_COLOR else ""
+    GREY = "\033[90m" if _USE_COLOR else ""
+
+
+def _visual_width(text: str) -> int:
+    """近似计算显示宽度：CJK 与全角字符按 2 列计"""
+    width = 0
+    for ch in text:
+        width += (
+            2
+            if (
+                "\u1100" <= ch <= "\u115f"
+                or "\u2e80" <= ch <= "\ua4cf"
+                or "\uac00" <= ch <= "\ud7a3"
+                or "\uf900" <= ch <= "\ufaff"
+                or "\ufe30" <= ch <= "\ufe6f"
+                or "\uff00" <= ch <= "\uff60"
+            )
+            else 1
+        )
+    return width
+
+
+def _pad(text: str, width: int) -> str:
+    """按显示宽度右侧补空格"""
+    return text + " " * max(0, width - _visual_width(text))
+
+
+def ui_banner(title: str, subtitle: str = "", footer: str = "", width: int = 62) -> str:
+    """绘制圆角面板横幅"""
+    lines = ["╭" + "─" * (width - 2) + "╮"]
+    lines.append("│ " + _pad(f"{C.BOLD}{title}{C.RESET}", width - 4) + " │")
+    if subtitle:
+        lines.append("│ " + _pad(f"{C.DIM}{subtitle}{C.RESET}", width - 4) + " │")
+    lines.append("├" + "─" * (width - 2) + "┤")
+    for row in footer.splitlines() if footer else []:
+        lines.append("│ " + _pad(row, width - 4) + " │")
+    lines.append("╰" + "─" * (width - 2) + "╯")
+    return "\n".join(lines)
+
+
+def ui_section(title: str, width: int = 62) -> str:
+    """绘制分节标题：── 标题 ────"""
+    head = f"── {title} "
+    return f"{C.CYAN}{head}{'─' * max(0, width - _visual_width(head))}{C.RESET}"
+
+
+def ui_step(index: int, total: int, text: str, status: str = "") -> str:
+    """绘制进度步骤行（status 自带配色时不再叠加绿色）"""
+    head = f"  {C.DIM}[{index}/{total}]{C.RESET} {text}"
+    if not status:
+        return head
+    tone = "" if C.RESET and C.RESET in status else C.GREEN
+    tail = "" if C.RESET and status.endswith(C.RESET) else C.RESET
+    return f"{head} {tone}{status}{tail}"
+
+
+def ui_kv(key: str, value: str, tone: str = C.CYAN) -> str:
+    """绘制键值对行"""
+    return f"  {C.DIM}│{C.RESET} {key}  {tone}{value}{C.RESET}"
+
+
+def ui_rule(width: int = 62) -> str:
+    return f"{C.GREY}{'─' * width}{C.RESET}"
+
+
+def flow_tone(value: float) -> str:
+    """资金流正负配色：正红负绿（A股习惯）"""
+    return C.RED if value >= 0 else C.GREEN
+
+
 # ==================== 配置区 ====================
+
 CONFIG = {
     # 扩展至20+主流宽基ETF（覆盖视频中提及的核心标的）
     "etf_list": [
@@ -267,7 +369,6 @@ ARCHIVE_ENV_VAR = "ETF_TRACKER_ARCHIVE_DIR"
 
 def ensure_dirs():
     os.makedirs(DATA_DIR, exist_ok=True)
-    os.makedirs(REPORT_DIR, exist_ok=True)
 
 
 def _wind_http_fund(tool_name: str, params: dict) -> dict | None:
@@ -301,7 +402,7 @@ def _wind_http_fund(tool_name: str, params: dict) -> dict | None:
         resp = opener.open(req, timeout=60)
         text = resp.read().decode("utf-8", errors="replace")
     except Exception as e:
-        print(f"  Wind HTTP 调用失败: {e}")
+        print(f"  {C.YELLOW}Wind HTTP 调用失败:{C.RESET} {e}")
         return None
 
     if not text or not text.strip():
@@ -382,6 +483,10 @@ def _fetch_wind_fund_kline(windcode: str, days: int) -> list[dict] | None:
 
 
 # ==================== 数据获取层 ====================
+
+SRC_WIND = "Wind MCP"
+SRC_AK = "akshare"
+SRC_MOCK = "模拟数据"
 
 
 def _etf_name(code: str) -> str:
@@ -581,87 +686,10 @@ def get_etf_scale_ranking(etf_info: dict) -> dict:
 # ==================== 分析层 ====================
 
 
-def _consecutive_days(kline: list[dict]) -> tuple[int, int]:
-    """(最长连续净流入天数, 最长连续净流出天数)，从窗口末端往前数"""
-    longest_in = longest_out = 0
-    cur_in = cur_out = 0
-    for row in kline:
-        if row["net_flow"] > 0:
-            cur_in += 1
-            cur_out = 0
-        elif row["net_flow"] < 0:
-            cur_out += 1
-            cur_in = 0
-        else:
-            cur_in = cur_out = 0
-        longest_in = max(longest_in, cur_in)
-        longest_out = max(longest_out, cur_out)
-    return longest_in, longest_out
-
-
-def classify_trend(kline: list[dict]) -> str:
-    """趋势分类：连续流入 / 连续流出 / 以流入为主 / 以流出为主 / 中性"""
-    if not kline:
-        return "中性"
-    positive_days = sum(1 for k in kline if k["net_flow"] > 0)
-    if all(k["net_flow"] > 0 for k in kline):
-        return "连续流入"
-    if all(k["net_flow"] < 0 for k in kline):
-        return "连续流出"
-    if positive_days >= len(kline) - 1:
-        return "以流入为主"
-    if len(kline) - positive_days >= len(kline) - 1:
-        return "以流出为主"
-    return "中性"
-
-
-def summarize_fund_flow(etf: dict, kline: list[dict], source: str) -> dict:
-    """纯计算：单只 ETF 的窗口资金流汇总（无网络依赖，便于单测）"""
-    total_net_flow = sum(k["net_flow"] for k in kline)
-    positive_days = sum(1 for k in kline if k["net_flow"] > 0)
-    longest_in, longest_out = _consecutive_days(kline)
-    latest = kline[-1]
-    return {
-        "code": etf["code"],
-        "name": etf["name"],
-        "category": etf.get("category", ""),
-        "latest_price": round(latest["close"], 4),
-        "change_pct": round(latest["change_pct"], 2),
-        "daily_amount_yi": round((latest["amount"] or 0) / 1e8, 2),  # 亿元
-        "total_net_flow_yi": round(total_net_flow / 1e8, 2),
-        "avg_net_flow_yi": round(total_net_flow / len(kline) / 1e8, 2),
-        "positive_days": f"{positive_days}/{len(kline)}",
-        "longest_inflow_days": longest_in,
-        "longest_outflow_days": longest_out,
-        "trend": classify_trend(kline),
-        "source": source,
-        # 详细每日数据（用于可视化）
-        "daily_flows": [
-            {"date": k["date"], "flow_yi": round(k["net_flow"] / 1e8, 2)} for k in kline
-        ],
-    }
-
-
 def calculate_fund_flow_summary(etf_list: list, days: int = 5) -> list:
-    """逐只采集并汇总（保留供单测/兼容）；批量场景请用 summarize_collected + collect_batch"""
-    results = []
-    for etf in etf_list:
-        collected = collect_etf_data(etf["code"], etf["market"], days=days)
-        if "error" in collected:
-            continue
-        results.append(summarize_fund_flow(etf, collected["kline"], collected["source"]))
-    results.sort(key=lambda x: x["total_net_flow_yi"], reverse=True)
-    return results
-
-
-def summarize_collected(etf_list: list, collected: dict) -> list:
-    """把批量采集结果汇总为资金流列表（按窗口累计净流入降序）"""
-    results = []
-    for etf in etf_list:
-        item = collected.get(etf["code"])
-        if not item or "error" in item or not item.get("kline"):
-            continue
-        results.append(summarize_fund_flow(etf, item["kline"], item.get("source", "未知")))
+    """逐只并发采集并汇总（兼容旧调用方式，批量场景请用 summarize_collected）"""
+    collected = collect_batch(etf_list, days=days)
+    results = summarize_collected(etf_list, collected)
     results.sort(key=lambda x: x["total_net_flow_yi"], reverse=True)
     return results
 
@@ -771,7 +799,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--codes",
         default=None,
-        help="只监测指定标的，逗号分隔（如 510300,159915），默认全量",
+        help="只监测指定标的，逗号分隔（如 510300,588000），默认全部",
     )
     parser.add_argument(
         "--workers",
@@ -782,9 +810,9 @@ def parse_args(argv=None):
     parser.add_argument(
         "--output",
         default=None,
-        help=f"报告输出路径（默认 {REPORT_DIR}/report_YYYYMMDD.md）",
+        help=f"显式指定报告输出路径（默认 {REPORT_DIR}/report_YYYYMMDD.md）",
     )
-    parser.add_argument("--no-latest", action="store_true", help="不更新 latest.md")
+    parser.add_argument("--no-latest", action="store_true", help="不写入 latest.md")
     parser.add_argument(
         "--no-json",
         action="store_true",
@@ -810,21 +838,6 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def select_etfs(codes: str | None) -> list:
-    """按 --codes 过滤标的；未知代码直接报错退出，避免静默漏采"""
-    if not codes:
-        return CONFIG["etf_list"]
-    wanted = [c.strip() for c in codes.split(",") if c.strip()]
-    index = {e["code"]: e for e in CONFIG["etf_list"]}
-    unknown = [c for c in wanted if c not in index]
-    if unknown:
-        raise SystemExit(f"未知标的代码: {', '.join(unknown)}（请检查 CONFIG['etf_list']）")
-    return [index[c] for c in wanted]
-
-
-# ==================== 报告生成 ====================
-
-
 def _console_banner(window_days: int, top_n: int, etf_count: int, report_time: str) -> None:
     logger.info("=" * 56)
     logger.info("  %s", APP_NAME)
@@ -837,6 +850,79 @@ def _console_banner(window_days: int, top_n: int, etf_count: int, report_time: s
     )
     logger.info("  报告时间 %s", report_time)
     logger.info("=" * 56)
+
+
+def _consecutive_days(kline: list[dict]) -> tuple[int, int]:
+    """(最长连续净流入天数, 最长连续净流出天数)，从窗口末端往前数"""
+    longest_in = longest_out = 0
+    cur_in = cur_out = 0
+    for row in kline:
+        if row["net_flow"] > 0:
+            cur_in += 1
+            cur_out = 0
+        elif row["net_flow"] < 0:
+            cur_out += 1
+            cur_in = 0
+        else:
+            cur_in = cur_out = 0
+        longest_in = max(longest_in, cur_in)
+        longest_out = max(longest_out, cur_out)
+    return longest_in, longest_out
+
+
+def classify_trend(kline: list[dict]) -> str:
+    """趋势分类：连续流入 / 连续流出 / 以流入为主 / 以流出为主 / 中性"""
+    if not kline:
+        return "中性"
+    positive_days = sum(1 for k in kline if k["net_flow"] > 0)
+    if all(k["net_flow"] > 0 for k in kline):
+        return "连续流入"
+    if all(k["net_flow"] < 0 for k in kline):
+        return "连续流出"
+    if positive_days >= len(kline) - 1:
+        return "以流入为主"
+    if len(kline) - positive_days >= len(kline) - 1:
+        return "以流出为主"
+    return "中性"
+
+
+def summarize_fund_flow(etf: dict, kline: list[dict], source: str) -> dict:
+    """纯计算：单只 ETF 的窗口资金流汇总（无网络依赖，便于单测）"""
+    total_net_flow = sum(k["net_flow"] for k in kline)
+    positive_days = sum(1 for k in kline if k["net_flow"] > 0)
+    longest_in, longest_out = _consecutive_days(kline)
+    latest = kline[-1]
+    return {
+        "code": etf["code"],
+        "name": etf["name"],
+        "category": etf.get("category", ""),
+        "latest_price": round(latest["close"], 4),
+        "change_pct": round(latest["change_pct"], 2),
+        "daily_amount_yi": round((latest["amount"] or 0) / 1e8, 2),  # 亿元
+        "total_net_flow_yi": round(total_net_flow / 1e8, 2),
+        "avg_net_flow_yi": round(total_net_flow / len(kline) / 1e8, 2),
+        "positive_days": f"{positive_days}/{len(kline)}",
+        "longest_inflow_days": longest_in,
+        "longest_outflow_days": longest_out,
+        "trend": classify_trend(kline),
+        "source": source,
+        # 详细每日数据（用于可视化）
+        "daily_flows": [
+            {"date": k["date"], "flow_yi": round(k["net_flow"] / 1e8, 2)} for k in kline
+        ],
+    }
+
+
+def summarize_collected(etf_list: list, collected: dict) -> list:
+    """把批量采集结果汇总为资金流列表（按窗口累计净流入降序）"""
+    results = []
+    for etf in etf_list:
+        item = collected.get(etf["code"])
+        if not item or "error" in item or not item.get("kline"):
+            continue
+        results.append(summarize_fund_flow(etf, item["kline"], item.get("source", "未知")))
+    results.sort(key=lambda x: x["total_net_flow_yi"], reverse=True)
+    return results
 
 
 def build_report_json(
@@ -1124,6 +1210,41 @@ def render_report_markdown(
                 f"| {w['time']} | {w['code']} | {w['stage']} | {w['source']} | {w['error']} |\n"
             )
 
+    total_fetched = health.get("total") or 1
+    source_counter = data_sources
+    mock_share = health.get("mock_ratio", 0)
+
+    report += (
+        """
+
+---
+
+## 🩺 八、数据源健康度
+
+| 数据源 | 覆盖标的数 | 占比 |
+|--------|-----------|------|
+"""
+        + "\n".join(
+            f"| {k} | {v} | {v / total_fetched:.0%} |" for k, v in sorted(source_counter.items())
+        )
+        + "\n"
+    )
+
+    if mock_share >= 0.5:
+        report += (
+            f"\n> ⚠️ **模拟数据占比 {mock_share:.0%}**，本次结果不具备参考价值，"
+            "请检查 `WIND_API_KEY` 或 akshare 网络连通性。\n"
+        )
+
+    if health.get("failed"):
+        report += f"\n> 采集失败标的：{', '.join(health['failed'])}\n"
+
+    if FETCH_WARNINGS:
+        report += f"\n**降级链告警（最近 {len(FETCH_WARNINGS)} 条）**\n\n"
+        report += "| 标的 | 数据源 | 原因 |\n|------|--------|------|\n"
+        for w in FETCH_WARNINGS[:20]:
+            report += f"| {w['code']} | {w['source']} | {w['error']} |\n"
+
     report += f"""
 
 ---
@@ -1135,6 +1256,18 @@ def render_report_markdown(
     return report
 
 
+def select_etfs(codes: str | None) -> list:
+    """按 --codes 过滤标的；未知代码直接报错退出，避免静默漏采"""
+    if not codes:
+        return list(CONFIG["etf_list"])
+    wanted = [c.strip() for c in codes.split(",") if c.strip()]
+    index = {e["code"]: e for e in CONFIG["etf_list"]}
+    unknown = [c for c in wanted if c not in index]
+    if unknown:
+        raise SystemExit(f"未知标的代码: {', '.join(unknown)}（请检查 CONFIG['etf_list']）")
+    return [index[c] for c in wanted]
+
+
 def _print_console_summary(
     window_days: int,
     flow_results: list,
@@ -1143,51 +1276,84 @@ def _print_console_summary(
     json_file: str | None,
     health: dict,
 ) -> None:
+    """终端摘要：沿用 master 的 ui_* 终端风格"""
     total_inflow = sum(max(x["total_net_flow_yi"], 0) for x in flow_results)
     total_outflow = sum(abs(min(x["total_net_flow_yi"], 0)) for x in flow_results)
     net_flow = total_inflow - total_outflow
 
-    print(f"\n{'=' * 60}")
-    print(f"  ✅ 报告生成完成: {report_file}")
-    if json_file:
-        print(f"  🤖 机器可读产物: {json_file}")
-    print(f"{'=' * 60}")
+    conf_tone = {"高": C.RED, "中": C.YELLOW, "低": C.GREEN}
+    conf_mark = {"高": "🔴", "中": "🟡", "低": "🟢"}
 
-    if health.get("alarm"):
-        print(
-            f"\n⛔ 数据源告警: 模拟数据 {health['mock_count']}/{health['total']} 只"
-            f"（占比 {health['mock_ratio']:.0%}），本报告不可用于决策"
-        )
-
+    print()
+    print(ui_section("🔥 国家队信号摘要"))
     if signals:
-        print("\n🔴 国家队信号摘要:")
         for s in signals[:5]:
+            tone = conf_tone.get(s["confidence"], C.RESET)
+            mark = conf_mark.get(s["confidence"], "•")
+            flow_text = f"净流入 {s['total_net_flow_yi']} 亿"
             print(
-                f"  [{s['confidence']}] {s['signal_type']}: {s['name']} ({s['code']}) "
-                f"→ {window_days}日净流入 {s['total_net_flow_yi']}亿, 趋势: {s['trend']}"
+                f"  {mark} {tone}{s['confidence']}置信度{C.RESET}  {s['signal_type']}  "
+                f"{C.BOLD}{s['name']}{C.RESET} {C.GREY}({s['code']}){C.RESET}"
+            )
+            print(
+                f"     └─ {window_days} 日 {flow_tone(s['total_net_flow_yi'])}"
+                f"{flow_text}{C.RESET}  ·  趋势 {s['trend']}"
             )
     else:
-        print("\n📉 未检测到明显的国家队操作信号")
+        print(f"  {C.GREEN}📉 未检测到明显的国家队操作信号{C.RESET}")
 
-    print("\n💰 整体资金流:")
-    print(f"  📥 总净流入: {total_inflow:.2f} 亿")
-    print(f"  📤 总净流出: {total_outflow:.2f} 亿")
-    print(f"  📊 净资金流向: {'净流入' if net_flow >= 0 else '净流出'} {abs(net_flow):.2f} 亿")
+    print()
+    print(ui_section("💰 资金总览"))
+    print(ui_kv("📥  总净流入", f"+{total_inflow:.2f} 亿", C.RED))
+    print(ui_kv("📤  总净流出", f"-{total_outflow:.2f} 亿", C.GREEN))
+    print(
+        ui_kv(
+            "📊  净流向  ",
+            f"{'净流入 +' if net_flow >= 0 else '净流出 -'}{abs(net_flow):.2f} 亿",
+            flow_tone(net_flow) + C.BOLD,
+        )
+    )
 
-    print("\n📈 净流入TOP5:")
-    for item in flow_results[:5]:
-        print(f"  {item['name']} ({item['code']}): +{item['total_net_flow_yi']}亿, {item['trend']}")
+    print()
+    print(ui_section("📈 净流入 TOP5"))
+    for rank, item in enumerate(flow_results[:5], 1):
+        value = item["total_net_flow_yi"]
+        print(
+            f"  {C.DIM}{rank}.{C.RESET} {_pad(item['name'], 22)} {C.GREY}{item['code']}{C.RESET}  "
+            f"{flow_tone(value)}{'+' if value >= 0 else ''}{value} 亿{C.RESET}  {C.DIM}{item['trend']}{C.RESET}"
+        )
 
     outflow_top3 = sorted(
         (x for x in flow_results if x["total_net_flow_yi"] < 0),
         key=lambda x: x["total_net_flow_yi"],
     )[:3]
     if outflow_top3:
-        print("\n📉 净流出TOP3:")
-        for item in outflow_top3:
+        print()
+        print(ui_section("📉 净流出 TOP3"))
+        for rank, item in enumerate(outflow_top3, 1):
+            value = item["total_net_flow_yi"]
             print(
-                f"  {item['name']} ({item['code']}): {item['total_net_flow_yi']}亿, {item['trend']}"
+                f"  {C.DIM}{rank}.{C.RESET} {_pad(item['name'], 22)} {C.GREY}{item['code']}{C.RESET}  "
+                f"{flow_tone(value)}{value} 亿{C.RESET}  {C.DIM}{item['trend']}{C.RESET}"
             )
+
+    if health.get("alarm"):
+        print()
+        print(
+            f"  {C.RED}⛔ 数据源告警: 模拟数据 {health['mock_count']}/{health['total']} 只"
+            f"（占比 {health['mock_ratio']:.0%}），本报告不可用于决策{C.RESET}"
+        )
+
+    print()
+    print(ui_section("📄 输出"))
+    print(ui_kv("报告文件", report_file, C.CYAN))
+    if json_file:
+        print(ui_kv("JSON 产物", json_file, C.CYAN))
+    print(ui_kv("降级链告警", f"{len(FETCH_WARNINGS)} 条", C.YELLOW))
+    print()
+    print(f"  {C.GREEN}{C.BOLD}✅ 报告生成完成{C.RESET}")
+    print(f"  {C.GREY}© {APP_AUTHOR} · {APP_LICENSE} · 不准商业 · 必须署名{C.RESET}")
+    print()
 
 
 def generate_report(
@@ -1278,7 +1444,9 @@ def generate_report(
     }
 
 
-def archive_to_daily_reports(report_content: str, archive_root: str | None = None) -> str:
+def archive_to_daily_reports(
+    report_content: str, archive_root: str | None = None, quiet: bool = False
+) -> str:
     """将报告归档至每日报告归档目录"""
     today = datetime.now().strftime("%Y-%m-%d")
     if archive_root is None:
@@ -1291,7 +1459,7 @@ def archive_to_daily_reports(report_content: str, archive_root: str | None = Non
         f.write(report_content)
     logger.info("报告已归档至 %s", archive_file)
     if not QUIET_MODE:
-        print(f"  📁 已归档至: {archive_file}")
+        print(f"  {C.DIM}│{C.RESET} 📁 已归档至  {C.CYAN}{archive_file}{C.RESET}")
     return archive_file
 
 
@@ -1311,7 +1479,7 @@ def run_tracker(args) -> dict:
     )
     if not args.no_archive:
         result["archive_file"] = archive_to_daily_reports(
-            result["content"], archive_root=args.archive_dir
+            result["content"], archive_root=args.archive_dir, quiet=args.quiet
         )
     return result
 
